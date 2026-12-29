@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { createServer } = require('../server');
@@ -359,5 +360,71 @@ test('voice parsing (/api/voice) and Baidu Xiaodu DuerOS webhook (/api/dueros)',
     assert.match(queryData.speech, /36\.7度/);
   } finally {
     await ctx.close();
+  }
+});
+
+test('Bemfa TCP client records Xiaodu smart-home triggers (text + JSON) and resets switch', async () => {
+  const receivedLines = [];
+  let clientSock = null;
+
+  const mockBemfa = net.createServer((sock) => {
+    clientSock = sock;
+    sock.setEncoding('utf8');
+    let buf = '';
+    sock.on('data', (chunk) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        receivedLines.push(line);
+        if (line.startsWith('cmd=1&')) {
+          sock.write('cmd=1&res=1\r\n');
+        }
+      }
+    });
+  });
+
+  await new Promise((resolve) => mockBemfa.listen(0, '127.0.0.1', resolve));
+  const mockPort = mockBemfa.address().port;
+
+  const ctx = await startTestServer({
+    bemfaUid: 'test-uid-123',
+    bemfaHost: '127.0.0.1',
+    bemfaPort: mockPort,
+    bemfaTopics: ['poop006', 'pee006', 'ad006', 'formula006'],
+    bemfaDefaultMl: 110,
+  });
+
+  try {
+    // Wait for TCP connection & subscriptions
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(clientSock, 'Bemfa client should have connected');
+    assert.ok(receivedLines.some((l) => l === 'cmd=1&uid=test-uid-123&topic=poop006'));
+
+    // Health endpoint reports bemfa connected
+    const health = await (await fetch(`${ctx.baseUrl}/api/health`)).json();
+    assert.equal(health.bemfa.enabled, true);
+    assert.equal(health.bemfa.connected, true);
+
+    // Trigger poop (text msg=on), duplicate poop (should dedupe), pee (JSON {"on":true}), ad, formula
+    clientSock.write('cmd=2&uid=test-uid-123&topic=poop006&msg=on\r\n');
+    clientSock.write('cmd=2&uid=test-uid-123&topic=poop006&msg=on\r\n');
+    clientSock.write('cmd=2&uid=test-uid-123&topic=pee006&msg={"on":true}\r\n');
+    clientSock.write('cmd=2&uid=test-uid-123&topic=ad006&msg={"on":true}\r\n');
+    clientSock.write('cmd=2&uid=test-uid-123&topic=formula006&msg=on\r\n');
+    clientSock.write('cmd=2&uid=test-uid-123&topic=pee006&msg={"on":false}\r\n');
+
+    await new Promise((r) => setTimeout(r, 150));
+
+    const data = await (await fetch(`${ctx.baseUrl}/api/records`)).json();
+    assert.equal(data.summary.poop_count, 1);
+    assert.equal(data.summary.pee_count, 1);
+    assert.equal(data.summary.supplements.ad, 1);
+    assert.equal(data.summary.feed_count, 1);
+    assert.equal(data.summary.total_milk_ml, 110);
+  } finally {
+    await ctx.close();
+    await new Promise((resolve) => mockBemfa.close(resolve));
   }
 });

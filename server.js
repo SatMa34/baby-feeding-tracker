@@ -4,6 +4,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { createStore } = require('./src/db');
 const { createApiHandler } = require('./src/api');
+const { createBemfaClient } = require('./src/bemfa');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -44,13 +45,31 @@ function createServer({
   publicDir = path.join(__dirname, 'public'),
   accessPin = process.env.ACCESS_PIN || '',
   voiceToken = process.env.VOICE_TOKEN || '',
+  bemfaUid = process.env.BEMFA_UID || '',
+  bemfaHost = process.env.BEMFA_HOST || 'bemfa.com',
+  bemfaPort = Number(process.env.BEMFA_PORT) || 8344,
+  bemfaTopics = process.env.BEMFA_TOPICS
+    ? process.env.BEMFA_TOPICS.split(',').map((s) => s.trim()).filter(Boolean)
+    : null,
+  bemfaDefaultMl = Number(process.env.BEMFA_DEFAULT_ML) || 100,
 } = {}) {
   const store = createStore(dataDir);
+  const bemfa = createBemfaClient({
+    store,
+    uid: bemfaUid,
+    host: bemfaHost,
+    port: bemfaPort,
+    topics: bemfaTopics,
+    defaultMl: bemfaDefaultMl,
+  });
+  bemfa.start();
+
   const handleApi = createApiHandler({
     store,
     accessPin,
     voiceToken,
     getNetworkUrls: () => getLanAddresses(port),
+    getBemfaStatus: () => bemfa.getStatus(),
   });
 
   const server = http.createServer(async (req, res) => {
@@ -107,10 +126,11 @@ function createServer({
   });
 
   server.on('close', () => {
+    bemfa.stop();
     store.close();
   });
 
-  return { server, store, port, host };
+  return { server, store, bemfa, port, host };
 }
 
 if (require.main === module) {

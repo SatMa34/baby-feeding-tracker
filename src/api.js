@@ -246,6 +246,7 @@ function createApiHandler({
   accessPin = '',
   voiceToken = '',
   getNetworkUrls = () => [],
+  getBemfaStatus = () => ({ enabled: false, connected: false }),
 }) {
   const normalizedPin = String(accessPin || '').trim();
   const normalizedVoiceToken = String(voiceToken || '').trim();
@@ -291,6 +292,7 @@ function createApiHandler({
         authRequired: Boolean(normalizedPin),
         authenticated: isAuthenticated(req),
         serverTime: formatLocalDateTime(),
+        bemfa: getBemfaStatus(),
       });
     }
 
