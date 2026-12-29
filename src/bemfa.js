@@ -284,11 +284,13 @@ function parseBemfaTrigger(rawMsg) {
       const rawNum =
         obj.brightness !== undefined
           ? Number(obj.brightness)
-          : obj.amount !== undefined
-            ? Number(obj.amount)
-            : obj.level !== undefined
-              ? Number(obj.level)
-              : null;
+          : obj.bri !== undefined
+            ? Number(obj.bri)
+            : obj.amount !== undefined
+              ? Number(obj.amount)
+              : obj.level !== undefined
+                ? Number(obj.level)
+                : null;
       const num = Number.isFinite(rawNum) && rawNum > 0 ? rawNum : null;
       // 兼容仅发 {"brightness": 80}（不带 on 字段）的调光指令
       if (isOn || num !== null) {
@@ -465,10 +467,13 @@ function createBemfaClient({
       const extra = basePayload.amount_ml ? ` ${basePayload.amount_ml}ml` : '';
       console.log(`[Bemfa] 小度语音入库成功: ${spec.label}${extra} (topic=${topic}, id=${record.id})`);
 
-      // 延迟 1.5 秒用 /up 静默把云端开关复位为 off，方便下一次语音直接再次触发
+      // 延迟 1.5 秒用 /up 静默复位云端状态：
+      //   - 002 灯泡保持“已开灯”(on#1)，避免小度因灯处于关闭状态而拒绝直接调亮度
+      //   - 006 开关复位为 off，方便下一次语音“打开”直接再次触发
+      const resetMsg = topic.endsWith('002') ? 'on#1' : 'off';
       setTimeout(() => {
         if (socket && !socket.destroyed && state.connected) {
-          socket.write(`cmd=2&uid=${cleanUid}&topic=${topic}/up&msg=off\r\n`);
+          socket.write(`cmd=2&uid=${cleanUid}&topic=${topic}/up&msg=${resetMsg}\r\n`);
         }
       }, 1500);
     }
