@@ -50,6 +50,35 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(body);
 }
 
+function sendText(res, statusCode, text, extraHeaders = {}) {
+  const body = String(text ?? '');
+  res.writeHead(statusCode, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body, 'utf8'),
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function readRawBody(req, maxBytes = 256 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(Object.assign(new Error('请求内容过大'), { statusCode: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8').trim()));
+    req.on('error', reject);
+  });
+}
+
 function readJsonBody(req, maxBytes = 256 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -356,6 +385,36 @@ function createApiHandler({
         return sendJson(res, result.ok ? 200 : 400, result);
       } catch (err) {
         return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+
+    // Apple Siri / iOS 快捷指令专用纯文本接口（免解析 JSON，直接返回 Siri 要朗读的话）
+    if (pathname === '/api/siri' && (method === 'POST' || method === 'GET')) {
+      if (!isVoiceAuthorized(req, urlObj)) {
+        return sendText(res, 401, '语音密钥验证失败，请检查快捷指令里的链接。');
+      }
+      try {
+        let text = String(searchParams.get('text') || '').trim();
+        if (method === 'POST') {
+          const raw = await readRawBody(req);
+          if (raw) {
+            if (raw.startsWith('{')) {
+              try {
+                const parsed = JSON.parse(raw);
+                text = String(parsed.text || parsed.input || parsed.q || '').trim() || text;
+              } catch {
+                text = raw;
+              }
+            } else {
+              text = raw;
+            }
+          }
+        }
+        const result = executeVoiceCommand(store, text);
+        console.log(`[Siri] input="${text}" -> ok=${result.ok} speech="${result.speech}"`);
+        return sendText(res, 200, result.speech);
+      } catch (err) {
+        return sendText(res, 200, `记录失败：${err.message}`);
       }
     }
 

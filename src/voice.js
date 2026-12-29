@@ -137,10 +137,10 @@ function parseVoiceText(rawText, now = new Date()) {
   const lower = text.toLowerCase();
 
   // 1. 查询类语音
-  if (/上次.*(吃|喝|喂)的?奶|多久没(吃|喝|喂)|什么时候(吃|喝|喂)的?奶/.test(text)) {
+  if (/上次.*(吃|喝|喂).{0,2}奶|多久没(吃|喝|喂)|距离上次|什么时候(吃|喝|喂).{0,2}奶/.test(text)) {
     return { action: 'query', queryType: 'last_feed' };
   }
-  if (/(今天|今日).*(多少奶|喝了多少|吃了多少|汇总|总结|情况|几次)/.test(text)) {
+  if (/(今天|今日).*(多少奶|喝了多少|吃了多少|喂了多少|汇总|总结|情况|几次|怎么样)/.test(text)) {
     return { action: 'query', queryType: 'daily_summary' };
   }
 
@@ -148,8 +148,8 @@ function parseVoiceText(rawText, now = new Date()) {
 
   // 2. 营养补剂：维生素AD / 维生素D3 / 益生菌
   const isProbiotics = /益生菌/.test(text);
-  const isD3 = /维生素\s*d3|维\s*d3|\bd3\b|维\s*d|\bvd\b/i.test(lower);
-  const isAD = /维生素\s*ad|维\s*ad|\bad\b|伊可新/i.test(lower);
+  const isD3 = /维生素\s*d\s*3|维\s*d\s*3|\bd\s*3\b|维\s*d|\bvd\b/i.test(lower);
+  const isAD = /维生素\s*a\s*d|维\s*a\s*d|\ba\s*d\b|伊可新/i.test(lower);
 
   if (isProbiotics || isD3 || isAD) {
     const supplement_type = isProbiotics ? 'probiotics' : isD3 ? 'd3' : 'ad';
@@ -223,7 +223,7 @@ function parseVoiceText(rawText, now = new Date()) {
   }
 
   // 5. 小便记录
-  if (/尿尿|小便|嘘嘘|拉尿|撒尿|尿了|尿布湿|换尿布/.test(text)) {
+  if (/尿尿|小便|嘘嘘|拉尿|撒尿|尿了|尿布湿|尿不湿|换尿布/.test(text)) {
     let diaper_detail = '中';
     if (/尿量多|很多|好多|满|大泡/.test(text)) diaper_detail = '多';
     else if (/尿量少|一点|少/.test(text)) diaper_detail = '少';
@@ -240,7 +240,10 @@ function parseVoiceText(rawText, now = new Date()) {
   }
 
   // 6. 吃奶记录（母乳亲喂 / 母乳瓶喂 / 奶粉）
-  const hasFeedKeyword = /吃奶|喝奶|喂奶|奶粉|配方奶|母乳|亲喂|瓶喂|毫升|ml/i.test(text);
+  const bareDrinkMatch = text.match(/(?:喝了|喂了|吃了|喝|喂)\s*(\d{2,3})(?!\s*(?:分钟|分|点|小时|度|℃|粒|颗|滴|袋|包))/);
+  const hasFeedKeyword =
+    /吃奶|喝奶|喂奶|奶粉|配方奶|母乳|亲喂|瓶喂|毫升|ml/i.test(text) ||
+    (bareDrinkMatch && Number(bareDrinkMatch[1]) >= 20 && Number(bareDrinkMatch[1]) <= 350);
   if (hasFeedKeyword) {
     let feed_method = 'formula';
     if (/母乳瓶喂|瓶喂母乳|瓶喂|吸出.*母乳|挤.*母乳/.test(text)) {
@@ -251,7 +254,9 @@ function parseVoiceText(rawText, now = new Date()) {
       feed_method = 'formula';
     }
 
-    const mlMatch = text.match(/(\d{1,3})\s*(?:毫升|ml|mL)/i) || text.match(/(?:喝了|吃了|喂了|奶量)\s*(\d{2,3})(?!\s*(?:分钟|分|点|小时))/);
+    const mlMatch =
+      text.match(/(\d{1,3})\s*(?:毫升|ml|mL)/i) ||
+      text.match(/(?:喝了|吃了|喂了|奶量|喝|喂)\s*(\d{2,3})(?!\s*(?:分钟|分|点|小时|度|℃|粒|颗|滴|袋|包))/);
     const amount_ml = mlMatch ? Number(mlMatch[1]) : null;
 
     const durMatch = text.match(/(\d{1,3})\s*(?:分钟|分)(?!钟?前)/);
@@ -289,8 +294,70 @@ function parseVoiceText(rawText, now = new Date()) {
   };
 }
 
+function hasExplicitTime(text) {
+  return /(\d+)\s*分钟前|半个?小时前|(\d+)\s*(?:个)?小时前|(?:凌晨|早上|上午|中午|下午|晚上)?\s*\d{1,2}\s*(?:点|:|：)/.test(
+    normalizeChineseNumbers(text)
+  );
+}
+
+function formatShortRecordLabel(created) {
+  if (created.type === 'poop') {
+    return `大便一次${created.diaper_detail ? `（${created.diaper_detail}）` : ''}`;
+  }
+  if (created.type === 'pee') {
+    return '小便一次';
+  }
+  if (created.type === 'temp') {
+    return `体温${Number(created.temperature).toFixed(1)}度（${getTempStatusLabel(created.temperature)}）`;
+  }
+  if (created.type === 'supplement') {
+    const names = { ad: '维生素AD', d3: '维生素D3', probiotics: '益生菌' };
+    return `${names[created.supplement_type] || '营养补剂'}${created.dosage || ''}`;
+  }
+  if (created.type === 'feed') {
+    const methodMap = { breast_direct: '母乳亲喂', breast_bottle: '母乳瓶喂', formula: '奶粉' };
+    const m = methodMap[created.feed_method] || '吃奶';
+    const qty = created.amount_ml ? `${created.amount_ml}毫升` : created.duration_min ? `${created.duration_min}分钟` : '';
+    return `${m}${qty}`;
+  }
+  return '记录一条';
+}
+
 function executeVoiceCommand(store, rawText, now = new Date()) {
-  const parsed = parseVoiceText(rawText, now);
+  const original = String(rawText || '').trim();
+
+  // 支持一句话连续说多件事（如“刚才喝了95毫升奶粉，还拉屎了，顺便吃了AD”）
+  const clauses = original
+    .split(/[，,。；;、\n]+|然后|顺便|还有|而且|并且|同时|以及/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (clauses.length >= 2) {
+    const sharedTime = extractRecordedAt(normalizeChineseNumbers(original), now);
+    const multiPayloads = [];
+    for (const clause of clauses) {
+      const p = parseVoiceText(clause, now);
+      if (p.action === 'record') {
+        multiPayloads.push({
+          ...p.payload,
+          recorded_at: hasExplicitTime(clause) ? p.payload.recorded_at : sharedTime,
+        });
+      }
+    }
+    if (multiPayloads.length >= 2) {
+      const createdList = multiPayloads.map((payload) => store.createRecord(payload));
+      const labels = createdList.map(formatShortRecordLabel);
+      return {
+        ok: true,
+        action: 'record',
+        record: createdList[0],
+        records: createdList,
+        speech: `好的，已记录${createdList.length}条：${labels.join('、')}。`,
+      };
+    }
+  }
+
+  const parsed = parseVoiceText(original, now);
 
   if (parsed.action === 'unknown') {
     return { ok: false, action: 'unknown', speech: parsed.message };

@@ -569,3 +569,50 @@ test('Bemfa 002 light brightness maps accurately to milk ml (26-100 direct, 1-25
     await new Promise((resolve) => mockBemfa.close(resolve));
   }
 });
+
+test('Apple Siri (/api/siri) supports plain text, multi-record sentences, and voice queries', async () => {
+  const ctx = await startTestServer({ accessPin: '2580', voiceToken: 'siri-secret' });
+  try {
+    const unauth = await fetch(`${ctx.baseUrl}/api/siri`, {
+      method: 'POST',
+      body: '宝宝拉屎了',
+    });
+    assert.equal(unauth.status, 401);
+
+    // 1. Multi-record in a single natural sentence (JSON body)
+    const multiRes = await fetch(`${ctx.baseUrl}/api/siri?token=siri-secret`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '刚才喝了95毫升奶粉，还拉屎了，顺便吃了一粒维生素AD' }),
+    });
+    assert.equal(multiRes.status, 200);
+    assert.match(multiRes.headers.get('content-type'), /text\/plain/);
+    const multiSpeech = await multiRes.text();
+    assert.match(multiSpeech, /已记录3条/);
+    assert.match(multiSpeech, /奶粉95毫升/);
+    assert.match(multiSpeech, /大便一次/);
+    assert.match(multiSpeech, /维生素AD/);
+
+    // 2. Casual short phrase via raw plain-text POST ("喝了110")
+    const shortRes = await fetch(`${ctx.baseUrl}/api/siri?token=siri-secret`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      body: '喝了110',
+    });
+    assert.equal(shortRes.status, 200);
+    const shortSpeech = await shortRes.text();
+    assert.match(shortSpeech, /奶粉110毫升/);
+
+    // 3. GET query ("今天喝了多少奶")
+    const queryRes = await fetch(
+      `${ctx.baseUrl}/api/siri?token=siri-secret&text=${encodeURIComponent('今天喝了多少奶')}`
+    );
+    assert.equal(queryRes.status, 200);
+    const querySpeech = await queryRes.text();
+    assert.match(querySpeech, /总奶量205毫升/);
+    assert.match(querySpeech, /大便1次/);
+    assert.match(querySpeech, /维生素AD/);
+  } finally {
+    await ctx.close();
+  }
+});
