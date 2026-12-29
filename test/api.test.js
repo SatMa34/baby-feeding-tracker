@@ -440,7 +440,7 @@ test('Bemfa client auto-discovers random topic IDs by device nickname via alltop
   let clientSock = null;
 
   const mockApi = http.createServer((req, res) => {
-    if (req.url.startsWith('/va/alltopic')) {
+    if (req.url.startsWith('/vb/api/v2/allTopic') && req.url.includes('type=3')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({

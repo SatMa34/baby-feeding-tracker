@@ -176,35 +176,58 @@ function parseTopicEntries(entries) {
 /**
  * 自动调用巴法云官方 OpenAPI 拉取账号下全部 TCP 主题及其昵称，
  * 自动适配新版巴法云随机生成主题 ID（如 515uSlfAG006，昵称 poop006）的情况。
+ * 巴法云协议类型：type=3 为 TCP 协议设备（type=1 是 MQTT，type=7 是 TCP V2）。
  */
 async function discoverTopicsFromBemfa(uid, apiBaseUrl = 'https://apis.bemfa.com') {
-  const url = `${apiBaseUrl.replace(/\/$/, '')}/va/alltopic?uid=${encodeURIComponent(uid)}&type=1`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    const json = await res.json();
-    if (!json || !Array.isArray(json.data)) {
-      throw new Error(json?.message || 'empty data');
-    }
+  const base = apiBaseUrl.replace(/\/$/, '');
+  const encodedUid = encodeURIComponent(uid);
+  const endpoints = [
+    `${base}/vb/api/v2/allTopic?openID=${encodedUid}&type=3`,
+    `${base}/va/alltopic?uid=${encodedUid}&type=3`,
+    `${base}/vb/api/v2/allTopic?openID=${encodedUid}&type=7`,
+  ];
 
-    const map = new Map();
-    for (const item of json.data) {
-      const topic = String(item.topic || '').trim();
-      const name = String(item.name || item.nickname || item.title || '').trim();
-      if (!topic) continue;
-      const action = resolveActionKey(topic) || resolveActionKey(name);
-      if (action) {
-        map.set(topic, action);
+  let lastErr = null;
+  for (const url of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) {
+        lastErr = new Error(`HTTP ${res.status}`);
+        continue;
       }
+      const json = await res.json();
+      if (!json || !Array.isArray(json.data) || json.data.length === 0) {
+        lastErr = new Error(json?.message || json?.msg || 'empty data');
+        continue;
+      }
+
+      const map = new Map();
+      for (const item of json.data) {
+        const topic = String(item.topic || '').trim();
+        const name = String(item.name || item.nickname || item.title || '').trim();
+        if (!topic) continue;
+        const action = resolveActionKey(topic) || resolveActionKey(name);
+        if (action) {
+          map.set(topic, action);
+        }
+      }
+      if (map.size > 0) {
+        return map;
+      }
+      lastErr = new Error(`拉取到 ${json.data.length} 个主题，但昵称未匹配已知动作`);
+    } catch (err) {
+      lastErr = err;
+    } finally {
+      clearTimeout(timer);
     }
-    return map;
-  } finally {
-    clearTimeout(timer);
   }
+
+  if (lastErr) {
+    throw lastErr;
+  }
+  return new Map();
 }
 
 function parseKvLine(line) {
@@ -432,9 +455,10 @@ function createBemfaClient({
       buffer = '';
       console.log(`[Bemfa] 已连接到 ${host}:${port}，正在订阅 ${topicList.length} 个主题...`);
 
-      // 巴法云官方多主题订阅协议：逗号拼接一次订阅全部主题，保证所有设备同时在线
-      if (topicList.length > 0) {
-        socket.write(`cmd=1&uid=${cleanUid}&topic=${topicList.join(',')}\r\n`);
+      // 巴法云官方多主题订阅协议：逗号拼接订阅，每条 cmd=1 最多 8 个主题
+      for (let i = 0; i < topicList.length; i += 8) {
+        const batch = topicList.slice(i, i + 8);
+        socket.write(`cmd=1&uid=${cleanUid}&topic=${batch.join(',')}\r\n`);
       }
 
       heartbeatTimer = setInterval(() => {
