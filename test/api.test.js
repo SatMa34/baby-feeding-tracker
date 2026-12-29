@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
@@ -400,12 +401,17 @@ test('Bemfa TCP client records Xiaodu smart-home triggers (text + JSON) and rese
     // Wait for TCP connection & subscriptions
     await new Promise((r) => setTimeout(r, 150));
     assert.ok(clientSock, 'Bemfa client should have connected');
-    assert.ok(receivedLines.some((l) => l === 'cmd=1&uid=test-uid-123&topic=poop006'));
+    assert.ok(
+      receivedLines.some(
+        (l) => l === 'cmd=1&uid=test-uid-123&topic=poop006,pee006,ad006,formula006'
+      )
+    );
 
-    // Health endpoint reports bemfa connected
+    // Health endpoint reports bemfa connected & subscribed
     const health = await (await fetch(`${ctx.baseUrl}/api/health`)).json();
     assert.equal(health.bemfa.enabled, true);
     assert.equal(health.bemfa.connected, true);
+    assert.equal(health.bemfa.subscribed, true);
 
     // Trigger poop (text msg=on), duplicate poop (should dedupe), pee (JSON {"on":true}), ad, formula
     clientSock.write('cmd=2&uid=test-uid-123&topic=poop006&msg=on\r\n');
@@ -426,5 +432,91 @@ test('Bemfa TCP client records Xiaodu smart-home triggers (text + JSON) and rese
   } finally {
     await ctx.close();
     await new Promise((resolve) => mockBemfa.close(resolve));
+  }
+});
+
+test('Bemfa client auto-discovers random topic IDs by device nickname via alltopic API', async () => {
+  const receivedLines = [];
+  let clientSock = null;
+
+  const mockApi = http.createServer((req, res) => {
+    if (req.url.startsWith('/va/alltopic')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          code: 0,
+          message: 'OK',
+          data: [
+            { topic: '515uSlfAG006', name: 'poop006' },
+            { topic: 'Zi7vxDSCP006', name: 'pee006' },
+            { topic: 'fXXVYxzA2006', name: '宝宝喝奶粉' },
+          ],
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const mockBemfa = net.createServer((sock) => {
+    clientSock = sock;
+    sock.setEncoding('utf8');
+    let buf = '';
+    sock.on('data', (chunk) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        receivedLines.push(line);
+        if (line.startsWith('cmd=1&')) {
+          sock.write('cmd=1&res=1\r\n');
+        }
+      }
+    });
+  });
+
+  await new Promise((resolve) => mockApi.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => mockBemfa.listen(0, '127.0.0.1', resolve));
+  const apiUrl = `http://127.0.0.1:${mockApi.address().port}`;
+  const tcpPort = mockBemfa.address().port;
+
+  const ctx = await startTestServer({
+    bemfaUid: 'auto-uid',
+    bemfaHost: '127.0.0.1',
+    bemfaPort: tcpPort,
+    bemfaApiBaseUrl: apiUrl,
+    bemfaAutoDiscover: true,
+    bemfaDefaultMl: 120,
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(clientSock, 'Bemfa client should connect after auto-discovery');
+    assert.ok(
+      receivedLines.some(
+        (l) => l === 'cmd=1&uid=auto-uid&topic=515uSlfAG006,Zi7vxDSCP006,fXXVYxzA2006'
+      )
+    );
+
+    const health = await (await fetch(`${ctx.baseUrl}/api/health`)).json();
+    assert.equal(health.bemfa.discovered, true);
+    assert.equal(health.bemfa.subscribed, true);
+    assert.equal(health.bemfa.topicMap['515uSlfAG006'], '大便');
+    assert.equal(health.bemfa.topicMap['fXXVYxzA2006'], '奶粉');
+
+    clientSock.write('cmd=2&uid=auto-uid&topic=515uSlfAG006&msg=on\r\n');
+    clientSock.write('cmd=2&uid=auto-uid&topic=fXXVYxzA2006&msg={"on":true}\r\n');
+    await new Promise((r) => setTimeout(r, 150));
+
+    const data = await (await fetch(`${ctx.baseUrl}/api/records`)).json();
+    assert.equal(data.summary.poop_count, 1);
+    assert.equal(data.summary.feed_count, 1);
+    assert.equal(data.summary.total_milk_ml, 120);
+  } finally {
+    await ctx.close();
+    await new Promise((resolve) => mockBemfa.close(resolve));
+    await new Promise((resolve) => mockApi.close(resolve));
   }
 });

@@ -46,11 +46,13 @@ function createServer({
   accessPin = process.env.ACCESS_PIN || '',
   voiceToken = process.env.VOICE_TOKEN || '',
   bemfaUid = process.env.BEMFA_UID || '',
-  bemfaHost = process.env.BEMFA_HOST || 'bemfa.com',
+  bemfaHost = process.env.BEMFA_HOST || 'tcp.bemfa.com',
   bemfaPort = Number(process.env.BEMFA_PORT) || 8344,
   bemfaTopics = process.env.BEMFA_TOPICS
     ? process.env.BEMFA_TOPICS.split(',').map((s) => s.trim()).filter(Boolean)
     : null,
+  bemfaApiBaseUrl = process.env.BEMFA_API_BASE_URL || 'https://apis.bemfa.com',
+  bemfaAutoDiscover = null,
   bemfaDefaultMl = Number(process.env.BEMFA_DEFAULT_ML) || 100,
 } = {}) {
   const store = createStore(dataDir);
@@ -60,6 +62,8 @@ function createServer({
     host: bemfaHost,
     port: bemfaPort,
     topics: bemfaTopics,
+    apiBaseUrl: bemfaApiBaseUrl,
+    autoDiscover: bemfaAutoDiscover,
     defaultMl: bemfaDefaultMl,
   });
   bemfa.start();

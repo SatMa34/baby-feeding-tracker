@@ -1,17 +1,26 @@
 const net = require('node:net');
 const { formatLocalDateTime } = require('./db');
 
-const DEFAULT_TOPIC_SPECS = {
-  poop006: {
+const ACTION_SPECS = {
+  poop: {
+    defaultTopic: 'poop006',
     label: '大便',
+    exactAliases: ['poop', 'poop006'],
+    keywords: ['大便', '拉屎', '便便', '拉臭臭', '臭臭'],
     buildPayload: () => ({ type: 'poop', diaper_detail: null, note: '小度语音(巴法云)' }),
   },
-  pee006: {
+  pee: {
+    defaultTopic: 'pee006',
     label: '小便',
+    exactAliases: ['pee', 'pee006'],
+    keywords: ['小便', '尿尿', '嘘嘘', '拉尿'],
     buildPayload: () => ({ type: 'pee', diaper_detail: '中', note: '小度语音(巴法云)' }),
   },
-  ad006: {
+  ad: {
+    defaultTopic: 'ad006',
     label: '维生素AD',
+    exactAliases: ['ad', 'ad006'],
+    keywords: ['维生素ad', '维ad', '吃ad', '伊可新'],
     buildPayload: () => ({
       type: 'supplement',
       supplement_type: 'ad',
@@ -19,8 +28,11 @@ const DEFAULT_TOPIC_SPECS = {
       note: '小度语音(巴法云)',
     }),
   },
-  d3006: {
+  d3: {
+    defaultTopic: 'd3006',
     label: '维生素D3',
+    exactAliases: ['d3', 'd3006'],
+    keywords: ['维生素d3', '维d3', '维生素d', '吃d3'],
     buildPayload: () => ({
       type: 'supplement',
       supplement_type: 'd3',
@@ -28,8 +40,11 @@ const DEFAULT_TOPIC_SPECS = {
       note: '小度语音(巴法云)',
     }),
   },
-  probiotics006: {
+  probiotics: {
+    defaultTopic: 'probiotics006',
     label: '益生菌',
+    exactAliases: ['probiotics', 'probiotics006', 'probiotic', 'probiotic006'],
+    keywords: ['益生菌', '吃益生菌'],
     buildPayload: () => ({
       type: 'supplement',
       supplement_type: 'probiotics',
@@ -37,16 +52,22 @@ const DEFAULT_TOPIC_SPECS = {
       note: '小度语音(巴法云)',
     }),
   },
-  breast006: {
+  breast: {
+    defaultTopic: 'breast006',
     label: '母乳亲喂',
+    exactAliases: ['breast', 'breast006', 'breast_direct'],
+    keywords: ['亲喂', '母乳亲喂'],
     buildPayload: () => ({
       type: 'feed',
       feed_method: 'breast_direct',
       note: '小度语音(巴法云)',
     }),
   },
-  bottle006: {
+  bottle: {
+    defaultTopic: 'bottle006',
     label: '母乳瓶喂',
+    exactAliases: ['bottle', 'bottle006', 'breast_bottle'],
+    keywords: ['瓶喂', '母乳瓶喂'],
     buildPayload: ({ defaultMl, numericVal }) => ({
       type: 'feed',
       feed_method: 'breast_bottle',
@@ -54,8 +75,11 @@ const DEFAULT_TOPIC_SPECS = {
       note: '小度语音(巴法云)',
     }),
   },
-  formula006: {
+  formula: {
+    defaultTopic: 'formula006',
     label: '奶粉',
+    exactAliases: ['formula', 'formula006'],
+    keywords: ['奶粉', '配方奶', '喝奶粉'],
     buildPayload: ({ defaultMl, numericVal }) => ({
       type: 'feed',
       feed_method: 'formula',
@@ -64,6 +88,124 @@ const DEFAULT_TOPIC_SPECS = {
     }),
   },
 };
+
+// 兼容旧导出名
+const DEFAULT_TOPIC_SPECS = Object.fromEntries(
+  Object.values(ACTION_SPECS).map((spec) => [spec.defaultTopic, spec])
+);
+
+function resolveActionKey(text) {
+  const raw = String(text || '').trim().toLowerCase();
+  if (!raw) return null;
+
+  // 1. 精确匹配英文别名（如 poop006 / poop / ad006 / d3006）
+  for (const [key, spec] of Object.entries(ACTION_SPECS)) {
+    if (spec.exactAliases.includes(raw)) {
+      return key;
+    }
+  }
+
+  // 2. 去掉常见后缀（如 006 / 开关）再精确匹配
+  const stripped = raw.replace(/(006|002|开关|设备)$/g, '').trim();
+  for (const [key, spec] of Object.entries(ACTION_SPECS)) {
+    if (spec.exactAliases.includes(stripped)) {
+      return key;
+    }
+  }
+
+  // 3. 中文 / 长关键词包含匹配（例如昵称叫「宝宝拉屎」「宝宝喝奶粉」「吃维生素AD」）
+  for (const [key, spec] of Object.entries(ACTION_SPECS)) {
+    if (spec.keywords.some((kw) => raw.includes(kw))) {
+      return key;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 解析手动配置的 BEMFA_TOPICS，支持三种写法：
+ *   - action=topicId   例如 poop=515uSlfAG006,pee=Zi7vxDSCP006
+ *   - topicId:action   例如 515uSlfAG006:poop,Zi7vxDSCP006:pee
+ *   - plain topic      例如 poop006,pee006
+ */
+function parseTopicEntries(entries) {
+  const map = new Map();
+  if (!Array.isArray(entries)) return map;
+
+  for (const rawEntry of entries) {
+    const item = String(rawEntry || '').trim();
+    if (!item) continue;
+
+    if (item.includes('=')) {
+      const idx = item.indexOf('=');
+      const left = item.slice(0, idx).trim();
+      const right = item.slice(idx + 1).trim();
+      const leftAction = resolveActionKey(left);
+      const rightAction = resolveActionKey(right);
+      if (leftAction && right) {
+        map.set(right, leftAction);
+      } else if (rightAction && left) {
+        map.set(left, rightAction);
+      }
+      continue;
+    }
+
+    if (item.includes(':')) {
+      const idx = item.indexOf(':');
+      const left = item.slice(0, idx).trim();
+      const right = item.slice(idx + 1).trim();
+      const leftAction = resolveActionKey(left);
+      const rightAction = resolveActionKey(right);
+      if (rightAction && left) {
+        map.set(left, rightAction);
+      } else if (leftAction && right) {
+        map.set(right, leftAction);
+      }
+      continue;
+    }
+
+    const action = resolveActionKey(item);
+    if (action) {
+      map.set(item, action);
+    }
+  }
+  return map;
+}
+
+/**
+ * 自动调用巴法云官方 OpenAPI 拉取账号下全部 TCP 主题及其昵称，
+ * 自动适配新版巴法云随机生成主题 ID（如 515uSlfAG006，昵称 poop006）的情况。
+ */
+async function discoverTopicsFromBemfa(uid, apiBaseUrl = 'https://apis.bemfa.com') {
+  const url = `${apiBaseUrl.replace(/\/$/, '')}/va/alltopic?uid=${encodeURIComponent(uid)}&type=1`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const json = await res.json();
+    if (!json || !Array.isArray(json.data)) {
+      throw new Error(json?.message || 'empty data');
+    }
+
+    const map = new Map();
+    for (const item of json.data) {
+      const topic = String(item.topic || '').trim();
+      const name = String(item.name || item.nickname || item.title || '').trim();
+      if (!topic) continue;
+      const action = resolveActionKey(topic) || resolveActionKey(name);
+      if (action) {
+        map.set(topic, action);
+      }
+    }
+    return map;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function parseKvLine(line) {
   const result = {};
@@ -118,27 +260,49 @@ function parseBemfaTrigger(rawMsg) {
 function createBemfaClient({
   store,
   uid = '',
-  host = 'bemfa.com',
+  host = 'tcp.bemfa.com',
   port = 8344,
   topics = null,
+  apiBaseUrl = 'https://apis.bemfa.com',
+  autoDiscover = null,
   defaultMl = 100,
   heartbeatMs = 30000,
   reconnectMs = 5000,
   dedupeMs = 5000,
 } = {}) {
   const cleanUid = String(uid || '').trim();
-  const topicList = Array.isArray(topics) && topics.length
-    ? topics.map((t) => String(t).trim()).filter(Boolean)
-    : Object.keys(DEFAULT_TOPIC_SPECS);
+  const explicitMap = parseTopicEntries(topics);
+  const fallbackMap = new Map(
+    Object.entries(ACTION_SPECS).map(([actionKey, spec]) => [spec.defaultTopic, actionKey])
+  );
+  let activeTopicMap = explicitMap.size > 0 ? explicitMap : new Map(fallbackMap);
+
+  // 默认：未手动指定 BEMFA_TOPICS 且连接的是真实巴法云域名时，自动拉取主题列表
+  const isLocalHost = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  const shouldAutoDiscover =
+    autoDiscover !== null ? Boolean(autoDiscover) : explicitMap.size === 0 && !isLocalHost;
 
   const state = {
     enabled: Boolean(cleanUid),
     connected: false,
+    subscribed: false,
+    discovered: false,
     host,
     port,
-    topics: topicList,
+    topics: [...activeTopicMap.keys()],
+    topicMap: Object.fromEntries(
+      [...activeTopicMap.entries()].map(([t, actionKey]) => [t, ACTION_SPECS[actionKey].label])
+    ),
     lastEventAt: null,
+    lastError: null,
   };
+
+  function syncStateTopics() {
+    state.topics = [...activeTopicMap.keys()];
+    state.topicMap = Object.fromEntries(
+      [...activeTopicMap.entries()].map(([t, actionKey]) => [t, ACTION_SPECS[actionKey].label])
+    );
+  }
 
   if (!cleanUid) {
     return {
@@ -173,7 +337,13 @@ function createBemfaClient({
 
     if (kv.cmd === '1') {
       if (kv.res === '1') {
-        console.log('[Bemfa] 主题订阅确认成功');
+        state.subscribed = true;
+        state.lastError = null;
+        console.log(`[Bemfa] 主题订阅确认成功 (${activeTopicMap.size} 个主题)`);
+      } else {
+        state.subscribed = false;
+        state.lastError = `订阅失败: ${line}`;
+        console.error(`[Bemfa] 主题订阅失败: ${line}`);
       }
       return;
     }
@@ -183,7 +353,8 @@ function createBemfaClient({
 
     if (kv.cmd === '2' && kv.topic && kv.msg !== undefined) {
       const topic = kv.topic.split('/')[0];
-      const spec = DEFAULT_TOPIC_SPECS[topic];
+      const actionKey = activeTopicMap.get(topic) || resolveActionKey(topic);
+      const spec = actionKey ? ACTION_SPECS[actionKey] : null;
       if (!spec) {
         console.log(`[Bemfa] 收到未配置主题消息: topic=${topic} msg=${kv.msg}`);
         return;
@@ -222,21 +393,48 @@ function createBemfaClient({
     }
   }
 
-  function connect() {
+  async function refreshTopicsIfNeeded() {
+    if (!shouldAutoDiscover) return;
+    try {
+      const discovered = await discoverTopicsFromBemfa(cleanUid, apiBaseUrl);
+      if (discovered.size > 0) {
+        activeTopicMap = discovered;
+        state.discovered = true;
+        state.lastError = null;
+        syncStateTopics();
+        console.log(
+          `[Bemfa] 已自动识别 ${discovered.size} 个巴法云设备:`,
+          JSON.stringify(state.topicMap)
+        );
+      } else {
+        console.log('[Bemfa] 自动拉取未匹配到已知昵称，回退使用默认主题名');
+      }
+    } catch (err) {
+      state.lastError = `自动拉取主题失败: ${err.message}`;
+      console.error(`[Bemfa] 自动拉取主题列表失败，将使用默认主题: ${err.message}`);
+    }
+  }
+
+  async function connect() {
     if (stopped) return;
     clearTimers();
 
+    await refreshTopicsIfNeeded();
+    if (stopped) return;
+
+    const topicList = [...activeTopicMap.keys()];
     socket = net.createConnection({ host, port });
     socket.setEncoding('utf8');
 
     socket.on('connect', () => {
       state.connected = true;
+      state.subscribed = false;
       buffer = '';
       console.log(`[Bemfa] 已连接到 ${host}:${port}，正在订阅 ${topicList.length} 个主题...`);
 
-      // 逐个订阅主题，即使控制台只建了其中几个主题，已建的主题也能独立订阅成功
-      for (const topic of topicList) {
-        socket.write(`cmd=1&uid=${cleanUid}&topic=${topic}\r\n`);
+      // 巴法云官方多主题订阅协议：逗号拼接一次订阅全部主题，保证所有设备同时在线
+      if (topicList.length > 0) {
+        socket.write(`cmd=1&uid=${cleanUid}&topic=${topicList.join(',')}\r\n`);
       }
 
       heartbeatTimer = setInterval(() => {
@@ -257,15 +455,19 @@ function createBemfaClient({
     });
 
     socket.on('error', (err) => {
+      state.lastError = err.message;
       console.error(`[Bemfa] 连接错误: ${err.message}`);
     });
 
     socket.on('close', () => {
       state.connected = false;
+      state.subscribed = false;
       clearTimers();
       if (!stopped) {
         console.log(`[Bemfa] 连接断开，${Math.round(reconnectMs / 1000)} 秒后重连...`);
-        reconnectTimer = setTimeout(connect, reconnectMs);
+        reconnectTimer = setTimeout(() => {
+          connect();
+        }, reconnectMs);
       }
     });
   }
@@ -282,6 +484,7 @@ function createBemfaClient({
         socket.destroy();
       }
       state.connected = false;
+      state.subscribed = false;
     },
     getStatus: () => ({ ...state }),
   };
@@ -289,7 +492,11 @@ function createBemfaClient({
 
 module.exports = {
   createBemfaClient,
+  discoverTopicsFromBemfa,
+  parseTopicEntries,
+  resolveActionKey,
   parseBemfaTrigger,
   parseKvLine,
+  ACTION_SPECS,
   DEFAULT_TOPIC_SPECS,
 };
