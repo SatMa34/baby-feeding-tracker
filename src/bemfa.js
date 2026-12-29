@@ -1,6 +1,25 @@
 const net = require('node:net');
 const { formatLocalDateTime } = require('./db');
 
+/**
+ * 把 002 灯泡亮度值 / 控制数值换算为奶量（ml）：
+ *   - 1 ~ 25   → 乘以 10（支持 110~250ml，例如 12→120ml、15→150ml、18→180ml；6→60ml、9→90ml）
+ *   - 26 ~ 100 → 直接按毫升记（例如 60→60ml、80→80ml、90→90ml、100→100ml）
+ *   - > 100    → 直接按毫升记（兼容控制台直接发送 on#120）
+ *   - 无数值    → 使用默认奶量 defaultMl
+ */
+function resolveMilkMl(numericVal, defaultMl = 100) {
+  const n = Number(numericVal);
+  if (!Number.isFinite(n) || n <= 0) {
+    return Number(defaultMl) || 100;
+  }
+  const rounded = Math.round(n);
+  if (rounded <= 25) {
+    return rounded * 10;
+  }
+  return Math.min(rounded, 500);
+}
+
 const ACTION_SPECS = {
   poop: {
     defaultTopic: 'poop006',
@@ -66,24 +85,24 @@ const ACTION_SPECS = {
   bottle: {
     defaultTopic: 'bottle006',
     label: '母乳瓶喂',
-    exactAliases: ['bottle', 'bottle006', 'breast_bottle'],
+    exactAliases: ['bottle', 'bottle006', 'bottle002', 'breast_bottle'],
     keywords: ['瓶喂', '母乳瓶喂'],
     buildPayload: ({ defaultMl, numericVal }) => ({
       type: 'feed',
       feed_method: 'breast_bottle',
-      amount_ml: numericVal || defaultMl,
+      amount_ml: resolveMilkMl(numericVal, defaultMl),
       note: '小度语音(巴法云)',
     }),
   },
   formula: {
     defaultTopic: 'formula006',
     label: '奶粉',
-    exactAliases: ['formula', 'formula006'],
+    exactAliases: ['formula', 'formula006', 'formula002'],
     keywords: ['奶粉', '配方奶', '喝奶粉'],
     buildPayload: ({ defaultMl, numericVal }) => ({
       type: 'feed',
       feed_method: 'formula',
-      amount_ml: numericVal || defaultMl,
+      amount_ml: resolveMilkMl(numericVal, defaultMl),
       note: '小度语音(巴法云)',
     }),
   },
@@ -105,8 +124,8 @@ function resolveActionKey(text) {
     }
   }
 
-  // 2. 去掉常见后缀（如 006 / 开关）再精确匹配
-  const stripped = raw.replace(/(006|002|开关|设备)$/g, '').trim();
+  // 2. 去掉常见后缀（如 006 / 002 / 开关 / 灯泡）再精确匹配
+  const stripped = raw.replace(/(006|002|009|开关|设备|灯泡|灯)$/g, '').trim();
   for (const [key, spec] of Object.entries(ACTION_SPECS)) {
     if (spec.exactAliases.includes(stripped)) {
       return key;
@@ -245,8 +264,9 @@ function parseKvLine(line) {
 /**
  * 解析巴法云下发的控制消息，判断是否为“触发/打开”动作
  * 兼容：
- *   - 传统字符串：on / on#120 / ON
- *   - 新版小度 JSON：{"on":true} / {"on":true,"brightness":90}
+ *   - 传统开关字符串：on / ON
+ *   - 002 灯泡亮度字符串：on#80 / on#12 / on#90#255 / 80
+ *   - 新版小度 JSON：{"on":true} / {"on":true,"brightness":80} / {"brightness":12}
  */
 function parseBemfaTrigger(rawMsg) {
   const msg = String(rawMsg || '').trim();
@@ -256,25 +276,42 @@ function parseBemfaTrigger(rawMsg) {
   if (msg.startsWith('{')) {
     try {
       const obj = JSON.parse(msg);
+      const isExplicitOff = obj.on === false || obj.on === 'false' || obj.on === 0;
+      if (isExplicitOff) {
+        return { triggered: false, numericVal: null };
+      }
       const isOn = obj.on === true || obj.on === 'true' || obj.on === 1;
-      const num =
-        typeof obj.brightness === 'number'
-          ? obj.brightness
-          : typeof obj.amount === 'number'
-            ? obj.amount
-            : null;
-      return { triggered: isOn, numericVal: num };
+      const rawNum =
+        obj.brightness !== undefined
+          ? Number(obj.brightness)
+          : obj.amount !== undefined
+            ? Number(obj.amount)
+            : obj.level !== undefined
+              ? Number(obj.level)
+              : null;
+      const num = Number.isFinite(rawNum) && rawNum > 0 ? rawNum : null;
+      // 兼容仅发 {"brightness": 80}（不带 on 字段）的调光指令
+      if (isOn || num !== null) {
+        return { triggered: true, numericVal: num };
+      }
+      return { triggered: false, numericVal: null };
     } catch {
       return { triggered: false, numericVal: null };
     }
   }
 
-  // 文本格式：on / on#100
+  // 文本格式：on / on#80 / on#80#255 / 纯正整数 80
   const lower = msg.toLowerCase();
   if (lower === 'on' || lower.startsWith('on#')) {
     const parts = lower.split('#');
-    const num = parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : null;
+    const num = parts[1] && /^\d+$/.test(parts[1]) && Number(parts[1]) > 0 ? Number(parts[1]) : null;
     return { triggered: true, numericVal: num };
+  }
+  if (/^\d+$/.test(lower)) {
+    const num = Number(lower);
+    if (num > 0) {
+      return { triggered: true, numericVal: num };
+    }
   }
 
   return { triggered: false, numericVal: null };
@@ -389,23 +426,44 @@ function createBemfaClient({
       }
 
       const nowMs = Date.now();
-      const prevMs = lastTriggerByTopic.get(topic) || 0;
-      if (nowMs - prevMs < dedupeMs) {
-        console.log(`[Bemfa] 忽略 ${dedupeMs}ms 内重复触发: ${topic}`);
-        return;
-      }
-      lastTriggerByTopic.set(topic, nowMs);
-
+      const prev = lastTriggerByTopic.get(topic);
       const basePayload = spec.buildPayload({
         defaultMl: Number(defaultMl) || 100,
         numericVal,
       });
+
+      if (prev && nowMs - prev.time < dedupeMs) {
+        // 如果小度紧接着发了第二条带精确亮度的消息（如先 on 再 on#12），直接更新刚刚那条记录的奶量
+        if (!prev.hasExplicitAmount && numericVal !== null && basePayload.amount_ml) {
+          store.updateRecord(prev.recordId, {
+            recorded_at: prev.recordedAt,
+            ...basePayload,
+          });
+          prev.hasExplicitAmount = true;
+          state.lastEventAt = new Date().toISOString();
+          console.log(
+            `[Bemfa] 更新精确奶量: ${spec.label} ${basePayload.amount_ml}ml (topic=${topic}, id=${prev.recordId})`
+          );
+          return;
+        }
+        console.log(`[Bemfa] 忽略 ${dedupeMs}ms 内重复触发: ${topic}`);
+        return;
+      }
+
+      const recordedAt = formatLocalDateTime();
       const record = store.createRecord({
-        recorded_at: formatLocalDateTime(),
+        recorded_at: recordedAt,
         ...basePayload,
       });
+      lastTriggerByTopic.set(topic, {
+        time: nowMs,
+        recordId: record.id,
+        recordedAt,
+        hasExplicitAmount: numericVal !== null,
+      });
       state.lastEventAt = new Date().toISOString();
-      console.log(`[Bemfa] 小度语音入库成功: ${spec.label} (topic=${topic}, id=${record.id})`);
+      const extra = basePayload.amount_ml ? ` ${basePayload.amount_ml}ml` : '';
+      console.log(`[Bemfa] 小度语音入库成功: ${spec.label}${extra} (topic=${topic}, id=${record.id})`);
 
       // 延迟 1.5 秒用 /up 静默把云端开关复位为 off，方便下一次语音直接再次触发
       setTimeout(() => {
@@ -519,6 +577,7 @@ module.exports = {
   discoverTopicsFromBemfa,
   parseTopicEntries,
   resolveActionKey,
+  resolveMilkMl,
   parseBemfaTrigger,
   parseKvLine,
   ACTION_SPECS,

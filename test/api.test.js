@@ -520,3 +520,52 @@ test('Bemfa client auto-discovers random topic IDs by device nickname via alltop
     await new Promise((resolve) => mockApi.close(resolve));
   }
 });
+
+test('Bemfa 002 light brightness maps accurately to milk ml (26-100 direct, 1-25 x10) and updates split on+brightness triggers', async () => {
+  let clientSock = null;
+  const mockBemfa = net.createServer((sock) => {
+    clientSock = sock;
+    sock.setEncoding('utf8');
+    sock.on('data', (chunk) => {
+      if (chunk.includes('cmd=1&')) {
+        sock.write('cmd=1&res=1\r\n');
+      }
+    });
+  });
+
+  await new Promise((resolve) => mockBemfa.listen(0, '127.0.0.1', resolve));
+  const tcpPort = mockBemfa.address().port;
+
+  const ctx = await startTestServer({
+    bemfaUid: 'light-uid',
+    bemfaHost: '127.0.0.1',
+    bemfaPort: tcpPort,
+    bemfaTopics: ['formula002', 'bottle002'],
+    bemfaDefaultMl: 100,
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(clientSock);
+
+    // 1. Direct brightness 80 -> 80ml on bottle002; off with brightness ignored
+    clientSock.write('cmd=2&uid=light-uid&topic=bottle002&msg=on#80\r\n');
+    clientSock.write('cmd=2&uid=light-uid&topic=bottle002&msg={"on":false,"brightness":90}\r\n');
+
+    // 2. Split trigger on formula002: first "on" (default 100ml), then 50ms later {"brightness":15} -> updates same record to 150ml!
+    clientSock.write('cmd=2&uid=light-uid&topic=formula002&msg=on\r\n');
+    await new Promise((r) => setTimeout(r, 50));
+    clientSock.write('cmd=2&uid=light-uid&topic=formula002&msg={"brightness":15}\r\n');
+
+    await new Promise((r) => setTimeout(r, 150));
+
+    const data = await (await fetch(`${ctx.baseUrl}/api/records`)).json();
+    assert.equal(data.summary.feed_count, 2);
+    assert.equal(data.summary.total_milk_ml, 230); // 80 + 150
+    const amounts = data.records.map((r) => r.amount_ml).sort((a, b) => a - b);
+    assert.deepEqual(amounts, [80, 150]);
+  } finally {
+    await ctx.close();
+    await new Promise((resolve) => mockBemfa.close(resolve));
+  }
+});
