@@ -364,27 +364,36 @@ function executeVoiceCommand(store, rawText, now = new Date()) {
 }
 
 /**
- * 构建百度小度 DuerOS v2.0 标准响应格式
+ * 构建百度小度 DuerOS v2.0 标准响应格式（完全对齐官方 bot-sdk-node.js Response.js）
  */
 function buildDuerosResponse(speechText, shouldEndSession = true) {
+  const text = String(speechText || '');
+  const end = Boolean(shouldEndSession);
   return {
     version: '2.0',
     context: {},
     session: { attributes: {} },
     response: {
-      outputSpeech: {
-        type: 'PlainText',
-        text: speechText,
-      },
-      reprompt: shouldEndSession
-        ? undefined
+      directives: [],
+      shouldEndSession: end,
+      card: text ? { type: 'txt', content: text } : null,
+      outputSpeech: text
+        ? {
+            type: 'PlainText',
+            text,
+          }
+        : null,
+      reprompt: end
+        ? null
         : {
             outputSpeech: {
               type: 'PlainText',
               text: '你可以说宝宝拉屎了、宝宝尿尿了、或者喝了100毫升奶粉。',
             },
           },
-      shouldEndSession,
+      needDetermine: false,
+      expectSpeech: !end,
+      fallBack: false,
     },
   };
 }

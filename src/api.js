@@ -43,6 +43,7 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body, 'utf8'),
     'Cache-Control': 'no-store',
     ...extraHeaders,
   });
@@ -293,6 +294,13 @@ function createApiHandler({
       });
     }
 
+    // 百度小度 DuerOS 探活请求（官方 bot-sdk 要求 HEAD 返回 204）
+    if (pathname === '/api/dueros' && method === 'HEAD') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
     // 百度小度 DuerOS 技能 Webhook（无需网页 Cookie，可用 VOICE_TOKEN 鉴权）
     if (pathname === '/api/dueros' && method === 'POST') {
       if (!isVoiceAuthorized(req, urlObj)) {
@@ -302,31 +310,30 @@ function createApiHandler({
         const body = await readJsonBody(req);
         const reqObj = body && body.request ? body.request : {};
         const reqType = reqObj.type || '';
-
-        if (reqType === 'LaunchRequest') {
-          return sendJson(
-            res,
-            200,
-            buildDuerosResponse(
-              '欢迎使用宝宝喂养记录。你可以直接说：宝宝拉屎了、宝宝尿尿了、喝了120毫升奶粉、体温36.7度、或吃了维生素AD。',
-              false
-            )
-          );
-        }
-
-        if (reqType === 'SessionEndedRequest') {
-          return sendJson(res, 200, buildDuerosResponse('', true));
-        }
-
         const originalQuery =
           (reqObj.query && reqObj.query.original) ||
           body.text ||
           (Array.isArray(reqObj.intents) && reqObj.intents[0] && reqObj.intents[0].name) ||
           '';
 
+        console.log(`[DuerOS] type=${reqType} query=${JSON.stringify(originalQuery)}`);
+
+        if (reqType === 'LaunchRequest' || /^打开.*宝宝/.test(String(originalQuery).trim())) {
+          const respPayload = buildDuerosResponse(
+            '欢迎使用宝宝喂养记录。你可以直接说：宝宝拉屎了、宝宝尿尿了、喝了120毫升奶粉、体温36.7度、或吃了维生素AD。',
+            false
+          );
+          return sendJson(res, 200, respPayload);
+        }
+
+        if (reqType === 'SessionEndedRequest') {
+          return sendJson(res, 200, { status: 0, msg: null });
+        }
+
         const result = executeVoiceCommand(store, originalQuery);
         return sendJson(res, 200, buildDuerosResponse(result.speech, true));
       } catch (err) {
+        console.error('[DuerOS] error:', err);
         return sendJson(
           res,
           200,
