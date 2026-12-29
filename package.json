@@ -1,0 +1,13 @@
+{
+  "name": "baby-feeding-tracker",
+  "version": "1.0.0",
+  "description": "宝宝日常喂养、大小便与体温记录后台（支持手机网页访问）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --no-warnings server.js",
+    "test": "node --no-warnings --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

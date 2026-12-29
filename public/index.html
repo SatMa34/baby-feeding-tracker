@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#E8834A" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="喂养记录" />
+  <title>宝宝喂养记录</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- 口令解锁遮罩（仅在服务端设置 ACCESS_PIN 时显示） -->
+  <div id="authGate" class="auth-gate hidden">
+    <div class="auth-card">
+      <div class="auth-icon">🍼</div>
+      <h2>宝宝喂养记录</h2>
+      <p>请输入家庭访问口令以继续</p>
+      <form id="authForm">
+        <input
+          id="authPinInput"
+          type="password"
+          inputmode="numeric"
+          autocomplete="current-password"
+          placeholder="请输入口令"
+          required
+        />
+        <p id="authError" class="form-error hidden"></p>
+        <button type="submit" class="btn btn-primary btn-block">进入记录</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app" class="app-shell">
+    <!-- 顶部栏 -->
+    <header class="top-bar">
+      <button id="profileBtn" class="baby-badge" type="button" title="点击修改宝宝信息">
+        <span class="baby-avatar">👶</span>
+        <span class="baby-meta">
+          <span id="babyNameDisplay" class="baby-name">小宝贝</span>
+          <span id="babyAgeDisplay" class="baby-age">点击设置月龄</span>
+        </span>
+      </button>
+      <div class="top-actions">
+        <button id="themeToggleBtn" class="icon-btn" type="button" title="切换夜间护眼模式" aria-label="切换夜间模式">
+          🌙
+        </button>
+        <button id="toolsBtn" class="icon-btn" type="button" title="更多工具与分享" aria-label="更多工具">
+          ⋯
+        </button>
+      </div>
+    </header>
+
+    <!-- 距上次吃奶实时卡片 -->
+    <section class="hero-card" aria-label="最近一次吃奶状态">
+      <div class="hero-row">
+        <div>
+          <div class="hero-label">距上次吃奶</div>
+          <div id="sinceLastFeed" class="hero-timer">暂无记录</div>
+        </div>
+        <button id="quickFeedFromHero" class="hero-cta" type="button">+ 记吃奶</button>
+      </div>
+      <div id="lastFeedDetail" class="hero-sub">点击下方按钮开始记录宝宝今天的状态</div>
+    </section>
+
+    <!-- 四大快捷记录入口 -->
+    <section class="quick-grid" aria-label="快捷记录">
+      <button class="quick-btn quick-feed" data-open-type="feed" type="button">
+        <span class="quick-emoji">🍼</span>
+        <span class="quick-title">记吃奶</span>
+        <span class="quick-hint">亲喂/瓶喂/奶粉</span>
+      </button>
+      <button class="quick-btn quick-pee" data-open-type="pee" type="button">
+        <span class="quick-emoji">💧</span>
+        <span class="quick-title">记小便</span>
+        <span class="quick-hint">时间/尿量</span>
+      </button>
+      <button class="quick-btn quick-poop" data-open-type="poop" type="button">
+        <span class="quick-emoji">💩</span>
+        <span class="quick-title">记大便</span>
+        <span class="quick-hint">时间/性状</span>
+      </button>
+      <button class="quick-btn quick-temp" data-open-type="temp" type="button">
+        <span class="quick-emoji">🌡️</span>
+        <span class="quick-title">记体温</span>
+        <span class="quick-hint">自动健康提示</span>
+      </button>
+    </section>
+
+    <!-- 营养补剂快捷打卡栏（维生素AD / D3 / 益生菌） -->
+    <section class="supp-bar" aria-label="营养补剂打卡">
+      <button class="supp-pill" id="suppCardAd" data-open-supp="ad" type="button">
+        <span class="supp-top"><span class="supp-icon">💊</span><span class="supp-name">维生素AD</span></span>
+        <span class="supp-status" id="suppStatusAd">+ 点击记录</span>
+      </button>
+      <button class="supp-pill" id="suppCardD3" data-open-supp="d3" type="button">
+        <span class="supp-top"><span class="supp-icon">☀️</span><span class="supp-name">维生素D3</span></span>
+        <span class="supp-status" id="suppStatusD3">+ 点击记录</span>
+      </button>
+      <button class="supp-pill" id="suppCardProbiotics" data-open-supp="probiotics" type="button">
+        <span class="supp-top"><span class="supp-icon">🦠</span><span class="supp-name">益生菌</span></span>
+        <span class="supp-status" id="suppStatusProbiotics">+ 点击记录</span>
+      </button>
+    </section>
+
+    <!-- 一句话语音/文字快记条（与小度音箱共用解析引擎） -->
+    <form id="voiceQuickForm" class="voice-bar" aria-label="一句话快记">
+      <input
+        id="voiceQuickInput"
+        type="text"
+        class="voice-input"
+        placeholder="🎤 一句话快记：如 宝宝拉屎了 / 奶粉120ml / 吃AD"
+        autocomplete="off"
+      />
+      <button type="submit" id="voiceQuickBtn" class="voice-submit">快记</button>
+    </form>
+
+    <!-- 日期切换条 -->
+    <section class="date-nav" aria-label="日期选择">
+      <button id="prevDayBtn" class="date-arrow" type="button" aria-label="前一天">‹</button>
+      <label class="date-picker-label">
+        <span id="dateDisplayText">今天</span>
+        <input id="dateInput" type="date" class="date-native-input" />
+      </label>
+      <button id="nextDayBtn" class="date-arrow" type="button" aria-label="后一天">›</button>
+      <button id="todayBtn" class="today-pill hidden" type="button">回今天</button>
+    </section>
+
+    <!-- 当日统计卡片 -->
+    <section class="summary-grid" aria-label="当日统计">
+      <div class="stat-card stat-feed">
+        <div class="stat-label">当日奶量</div>
+        <div class="stat-value"><span id="sumMilkMl">0</span><span class="stat-unit">ml</span></div>
+        <div id="sumFeedSub" class="stat-sub">共 0 次</div>
+      </div>
+      <div class="stat-card stat-temp">
+        <div class="stat-label">最新体温</div>
+        <div class="stat-value" id="sumTempVal">--</div>
+        <div id="sumTempSub" class="stat-sub">当日未测</div>
+      </div>
+      <div class="stat-card stat-pee">
+        <div class="stat-label">小便次数</div>
+        <div class="stat-value"><span id="sumPeeCount">0</span><span class="stat-unit">次</span></div>
+        <div id="sumPeeSub" class="stat-sub">换尿布参考</div>
+      </div>
+      <div class="stat-card stat-poop">
+        <div class="stat-label">大便次数</div>
+        <div class="stat-value"><span id="sumPoopCount">0</span><span class="stat-unit">次</span></div>
+        <div id="sumPoopSub" class="stat-sub">关注性状</div>
+      </div>
+    </section>
+
+    <!-- 视图切换 Tabs -->
+    <nav class="view-tabs" aria-label="视图切换">
+      <button class="view-tab active" data-tab="timeline" type="button">每日明细</button>
+      <button class="view-tab" data-tab="stats" type="button">近7天趋势</button>
+    </nav>
+
+    <!-- 每日明细视图 -->
+    <main id="timelineView">
+      <div class="filter-bar">
+        <div class="filter-pills" role="tablist">
+          <button class="filter-pill active" data-filter="all" type="button">全部</button>
+          <button class="filter-pill" data-filter="feed" type="button">🍼 吃奶</button>
+          <button class="filter-pill" data-filter="pee" type="button">💧 小便</button>
+          <button class="filter-pill" data-filter="poop" type="button">💩 大便</button>
+          <button class="filter-pill" data-filter="temp" type="button">🌡️ 体温</button>
+          <button class="filter-pill" data-filter="supplement" type="button">💊 补剂</button>
+        </div>
+        <button id="copyReportBtn" class="copy-report-btn" type="button">复制日报</button>
+      </div>
+
+      <div id="recordList" class="record-list"></div>
+    </main>
+
+    <!-- 近7天趋势视图 -->
+    <section id="statsView" class="hidden">
+      <div class="panel-card">
+        <div class="panel-header">
+          <h3>近7天每日总奶量 (ml)</h3>
+          <span id="statsRangeLabel" class="panel-sub"></span>
+        </div>
+        <div id="milkChart" class="milk-chart"></div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <h3>近7天明细汇总</h3>
+        </div>
+        <div id="statsTableWrap" class="stats-table-wrap"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 新增/编辑记录底部抽屉 -->
+  <div id="recordModal" class="sheet-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet-panel">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3 id="modalTitle">记录吃奶</h3>
+        <button id="closeRecordModal" class="sheet-close" type="button" aria-label="关闭">✕</button>
+      </div>
+
+      <form id="recordForm" class="sheet-form">
+        <input type="hidden" id="editingId" />
+        <input type="hidden" id="recordType" value="feed" />
+
+        <!-- 记录时间 -->
+        <div class="field-group">
+          <label class="field-label" for="recordedAtInput">记录时间</label>
+          <input id="recordedAtInput" type="datetime-local" class="text-input" required />
+          <div class="chip-row">
+            <button type="button" class="chip" data-time-offset="0">刚刚</button>
+            <button type="button" class="chip" data-time-offset="-10">10分钟前</button>
+            <button type="button" class="chip" data-time-offset="-30">30分钟前</button>
+            <button type="button" class="chip" data-time-offset="-60">1小时前</button>
+          </div>
+        </div>
+
+        <!-- 吃奶专属表单 -->
+        <div id="feedFields" class="type-section">
+          <div class="field-group">
+            <label class="field-label">喂养方式</label>
+            <div class="segmented-3" id="feedMethodGroup">
+              <button type="button" class="seg-btn" data-method="breast_direct">
+                <span>🤱</span>
+                <span>母乳亲喂</span>
+              </button>
+              <button type="button" class="seg-btn" data-method="breast_bottle">
+                <span>🍼</span>
+                <span>母乳瓶喂</span>
+              </button>
+              <button type="button" class="seg-btn active" data-method="formula">
+                <span>🥛</span>
+                <span>奶粉</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="amountFieldWrap" class="field-group">
+            <label class="field-label" for="amountMlInput">
+              <span id="amountFieldLabel">奶量 (ml)</span>
+            </label>
+            <div class="stepper-row">
+              <button type="button" class="step-btn" data-step-target="amountMlInput" data-step="-10">-10</button>
+              <input
+                id="amountMlInput"
+                type="number"
+                inputmode="numeric"
+                min="0"
+                max="500"
+                step="5"
+                class="text-input text-center num-big"
+                placeholder="如 100"
+              />
+              <button type="button" class="step-btn" data-step-target="amountMlInput" data-step="10">+10</button>
+            </div>
+            <div class="chip-row">
+              <button type="button" class="chip" data-set-input="amountMlInput" data-val="60">60ml</button>
+              <button type="button" class="chip" data-set-input="amountMlInput" data-val="80">80ml</button>
+              <button type="button" class="chip" data-set-input="amountMlInput" data-val="90">90ml</button>
+              <button type="button" class="chip" data-set-input="amountMlInput" data-val="100">100ml</button>
+              <button type="button" class="chip" data-set-input="amountMlInput" data-val="120">120ml</button>
+              <button type="button" class="chip" data-set-input="amountMlInput" data-val="150">150ml</button>
+            </div>
+          </div>
+
+          <div id="directBreastWrap" class="hidden">
+            <div class="field-group">
+              <label class="field-label" for="durationMinInput">亲喂时长（分钟，选填）</label>
+              <input
+                id="durationMinInput"
+                type="number"
+                inputmode="numeric"
+                min="0"
+                max="180"
+                class="text-input"
+                placeholder="例如 15"
+              />
+              <div class="chip-row">
+                <button type="button" class="chip" data-set-input="durationMinInput" data-val="5">5分</button>
+                <button type="button" class="chip" data-set-input="durationMinInput" data-val="10">10分</button>
+                <button type="button" class="chip" data-set-input="durationMinInput" data-val="15">15分</button>
+                <button type="button" class="chip" data-set-input="durationMinInput" data-val="20">20分</button>
+                <button type="button" class="chip" data-set-input="durationMinInput" data-val="30">30分</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label">亲喂侧别（选填）</label>
+              <div class="segmented-3" id="sideGroup">
+                <button type="button" class="seg-btn-sm" data-side="left">左侧</button>
+                <button type="button" class="seg-btn-sm" data-side="right">右侧</button>
+                <button type="button" class="seg-btn-sm" data-side="both">双侧</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 小便专属表单 -->
+        <div id="peeFields" class="type-section hidden">
+          <div class="field-group">
+            <label class="field-label">尿量参考（选填）</label>
+            <div class="segmented-3" id="peeDetailGroup">
+              <button type="button" class="seg-btn-sm" data-diaper="少">少</button>
+              <button type="button" class="seg-btn-sm active" data-diaper="中">中</button>
+              <button type="button" class="seg-btn-sm" data-diaper="多">多</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 大便专属表单 -->
+        <div id="poopFields" class="type-section hidden">
+          <div class="field-group">
+            <label class="field-label">大便性状（选填）</label>
+            <div class="chip-row" id="poopDetailGroup">
+              <button type="button" class="chip chip-select" data-poop="金黄糊状">金黄糊状</button>
+              <button type="button" class="chip chip-select" data-poop="带奶瓣">带奶瓣</button>
+              <button type="button" class="chip chip-select" data-poop="偏稀">偏稀</button>
+              <button type="button" class="chip chip-select" data-poop="偏干">偏干</button>
+              <button type="button" class="chip chip-select" data-poop="偏绿">偏绿</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 体温专属表单 -->
+        <div id="tempFields" class="type-section hidden">
+          <div class="field-group">
+            <div class="label-row">
+              <label class="field-label" for="tempInput">体温 (°C)</label>
+              <span id="tempStatusPreview" class="temp-pill temp-normal">正常</span>
+            </div>
+            <div class="stepper-row">
+              <button type="button" class="step-btn" data-step-target="tempInput" data-step="-0.1">-0.1</button>
+              <input
+                id="tempInput"
+                type="number"
+                inputmode="decimal"
+                min="34"
+                max="43"
+                step="0.1"
+                class="text-input text-center num-big"
+                placeholder="36.6"
+              />
+              <button type="button" class="step-btn" data-step-target="tempInput" data-step="0.1">+0.1</button>
+            </div>
+            <div class="chip-row">
+              <button type="button" class="chip" data-set-input="tempInput" data-val="36.5">36.5</button>
+              <button type="button" class="chip" data-set-input="tempInput" data-val="36.7">36.7</button>
+              <button type="button" class="chip" data-set-input="tempInput" data-val="36.9">36.9</button>
+              <button type="button" class="chip" data-set-input="tempInput" data-val="37.2">37.2</button>
+              <button type="button" class="chip" data-set-input="tempInput" data-val="37.5">37.5</button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label">测量部位（选填）</label>
+            <div class="segmented-3" id="tempSiteGroup">
+              <button type="button" class="seg-btn-sm active" data-site="耳温">耳温</button>
+              <button type="button" class="seg-btn-sm" data-site="腋温">腋温</button>
+              <button type="button" class="seg-btn-sm" data-site="额温">额温</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 营养补剂专属表单 -->
+        <div id="supplementFields" class="type-section hidden">
+          <div class="field-group">
+            <label class="field-label">补剂类型</label>
+            <div class="segmented-3" id="supplementTypeGroup">
+              <button type="button" class="seg-btn active" data-supp="ad">
+                <span>💊</span>
+                <span>维生素AD</span>
+              </button>
+              <button type="button" class="seg-btn" data-supp="d3">
+                <span>☀️</span>
+                <span>维生素D3</span>
+              </button>
+              <button type="button" class="seg-btn" data-supp="probiotics">
+                <span>🦠</span>
+                <span>益生菌</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="dosageInput">剂量（选填）</label>
+            <input id="dosageInput" type="text" maxlength="30" class="text-input" placeholder="如：1粒、1滴、5滴、1袋" />
+            <div class="chip-row">
+              <button type="button" class="chip" data-set-input="dosageInput" data-val="1粒">1粒</button>
+              <button type="button" class="chip" data-set-input="dosageInput" data-val="1滴">1滴</button>
+              <button type="button" class="chip" data-set-input="dosageInput" data-val="5滴">5滴</button>
+              <button type="button" class="chip" data-set-input="dosageInput" data-val="1袋">1袋</button>
+              <button type="button" class="chip" data-set-input="dosageInput" data-val="半袋">半袋</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 备注 -->
+        <div class="field-group">
+          <label class="field-label" for="noteInput">备注（选填）</label>
+          <input id="noteInput" type="text" maxlength="200" class="text-input" placeholder="例如：拍嗝顺利、轻微吐奶、吃完睡着..." />
+          <div id="noteQuickChips" class="chip-row"></div>
+        </div>
+
+        <p id="formError" class="form-error hidden"></p>
+
+        <div class="sheet-footer">
+          <button type="button" id="deleteRecordBtn" class="btn btn-danger hidden">删除</button>
+          <button type="submit" id="saveRecordBtn" class="btn btn-primary btn-grow">保存记录</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 宝宝信息设置抽屉 -->
+  <div id="profileModal" class="sheet-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet-panel">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3>宝宝信息</h3>
+        <button id="closeProfileModal" class="sheet-close" type="button">✕</button>
+      </div>
+      <form id="profileForm" class="sheet-form">
+        <div class="field-group">
+          <label class="field-label" for="babyNameInput">宝宝昵称</label>
+          <input id="babyNameInput" type="text" maxlength="20" class="text-input" placeholder="如：小团子" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="birthDateInput">出生日期（用于自动显示月龄）</label>
+          <input id="birthDateInput" type="date" class="text-input" />
+        </div>
+        <div class="sheet-footer">
+          <button type="submit" class="btn btn-primary btn-block">保存设置</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 工具与手机连接抽屉 -->
+  <div id="toolsModal" class="sheet-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet-panel">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3>工具与手机访问</h3>
+        <button id="closeToolsModal" class="sheet-close" type="button">✕</button>
+      </div>
+      <div class="tools-body">
+        <div class="tool-section">
+          <div class="tool-title">📱 手机访问链接</div>
+          <p class="tool-desc">同一 Wi-Fi 下，用手机浏览器打开下方链接即可直接记录，并可点击浏览器「添加到主屏幕」像 App 一样使用：</p>
+          <div id="networkLinks" class="link-list"></div>
+        </div>
+
+        <div class="tool-section">
+          <div class="tool-title">📤 数据导出与日报</div>
+          <div class="tool-actions">
+            <button id="toolsCopyReportBtn" class="btn btn-secondary btn-block" type="button">📋 复制当日喂养日报（发微信）</button>
+            <a id="exportCsvLink" href="/api/export" class="btn btn-secondary btn-block">📥 导出全部记录 (Excel CSV)</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 提示 -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
